@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Crossy Crossy</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#1a1a2e;overflow:hidden;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;position:fixed;width:100%;height:100%}
+canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// ─── CONSTANTS ───
+const COLS = 9;
+const MID = Math.floor(COLS / 2);
+let cellSize, visibleRows, W, H;
+
+// ─── COLORS ───
+const COLORS = {
+    grass: ['#4ade80','#22c55e','#16a34a','#15803d'],
+    road: '#374151',
+    roadLine: '#9ca3af',
+    water: ['#38bdf8','#0ea5e9','#0284c7'],
+    log: '#78350f',
+    logLight: '#92400e',
+    mathLane: '#fef3c7',
+    mathTile: '#7c3aed',
+    mathTileText: '#ffffff',
+    mathCorrect: '#22c55e',
+    mathWrong: '#ef4444',
+    player: '#f97316',
+    playerLight: '#fdba74',
+    playerEye: '#1e1b4b',
+    cars: ['#ef4444','#3b82f6','#f59e0b','#8b5cf6','#ec4899','#14b8a6','#f43f5e','#6366f1'],
+    tree: '#166534',
+    treeTrunk: '#78350f',
+    rock: '#78716c',
+    shadow: 'rgba(0,0,0,0.18)',
+    heart: '#ef4444',
+    gold: '#fbbf24',
+};
+
+// ─── GAME STATE ───
+let state = 'title';
+let player, lanes, score, highScore = 0, bestRow, lives;
+let cameraY, cameraTargetY;
+let idleTimer, deathTimer;
+let touchStartX, touchStartY, touchTime;
+let inputQueue = [];
+let lastLaneType, roadStreak, waterStreak, sinceLastMath;
+
+// ─── RESIZE ───
+function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cellSize = Math.floor(W / COLS);
+    visibleRows = Math.ceil(H / cellSize) + 6;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ─── UTILITIES ───
+function randInt(a, b) { return Math.floor(Math.random() * (b - a + 1)) + a; }
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = randInt(0, i);
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
+
+// ─── MATH QUESTION GENERATOR ───
+function generateQuestion(row) {
+    const tier = clamp(Math.floor(row / 15) + 1, 1, 8);
+    const types = ['add', 'subtract'];
+    if (tier >= 2) types.push('multiply_easy');
+    if (tier >= 3) types.push('multiply_hard', 'subtract_hard');
+    if (tier >= 4) types.push('divide');
+    if (tier >= 5) types.push('order_ops');
+    if (tier >= 6) types.push('fraction');
+    if (tier >= 7) types.push('pattern', 'multi_step');
+
+    const type = pick(types);
+    let q, a;
+
+    switch (type) {
+        case 'add': {
+            const x = randInt(10, 30 + tier * 15);
+            const y = randInt(10, 30 + tier * 15);
+            q = `${x} + ${y}`; a = x + y;
+            break;
+        }
+        case 'subtract': {
+            const x = randInt(20, 50 + tier * 15);
+            const y = randInt(5, x - 1);
+            q = `${x} \u2212 ${y}`; a = x - y;
+            break;
+        }
+        case 'subtract_hard': {
+            const x = randInt(100, 200 + tier * 50);
+            const y = randInt(30, x - 10);
+            q = `${x} \u2212 ${y}`; a = x - y;
+            break;
+        }
+        case 'multiply_easy': {
+            const x = randInt(2, 6);
+            const y = randInt(2, 9);
+            q = `${x} \u00d7 ${y}`; a = x * y;
+            break;
+        }
+        case 'multiply_hard': {
+            const x = randInt(4, 12);
+            const y = randInt(3, 12);
+            q = `${x} \u00d7 ${y}`; a = x * y;
+            break;
+        }
+        case 'divide': {
+            const divisor = randInt(2, 9 + Math.min(tier, 3));
+            const answer = randInt(2, 12 + tier);
+            q = `${divisor * answer} \u00f7 ${divisor}`; a = answer;
+            break;
+        }
+        case 'order_ops': {
+            const x = randInt(2, 8);
+            const y = randInt(2, 6);
+            const z = randInt(1, 10);
+            if (Math.random() < 0.5) {
+                q = `${x} + ${y} \u00d7 ${z}`; a = x + y * z;
+            } else {
+                q = `${x} \u00d7 ${y} + ${z}`; a = x * y + z;
+            }
+            break;
+        }
+        case 'fraction': {
+            const d = pick([2, 3, 4, 5, 6, 8]);
+            const n = randInt(1, d - 1);
+            const mult = randInt(2, 4);
+            q = `${n * mult}/${d * mult} = ?/${d}`; a = n;
+            break;
+        }
+        case 'pattern': {
+            const start = randInt(2, 10);
+            const step = randInt(2, 7) * (Math.random() < 0.3 ? -1 : 1);
+            const s = [start, start + step, start + 2 * step];
+            a = start + 3 * step;
+            q = `${s[0]}, ${s[1]}, ${s[2]}, ?`;
+            break;
+        }
+        case 'multi_step': {
+            const x = randInt(5, 15);
+            const y = randInt(2, 5);
+            const z = randInt(1, 10);
+            q = `(${x} + ${z}) \u00d7 ${y}`; a = (x + z) * y;
+            break;
+        }
+        default: {
+            const x = randInt(10, 50);
+            const y = randInt(10, 50);
+            q = `${x} + ${y}`; a = x + y;
+        }
+    }
+
+    // Generate 3 plausible wrong answers
+    const wrongs = new Set();
+    const offsets = shuffle([1, -1, 2, -2, 10, -10, 5, -5, 3, -3, 11, -11]);
+    for (const off of offsets) {
+        if (wrongs.size >= 3) break;
+        const w = a + off;
+        if (w > 0 && w !== a && !wrongs.has(w)) wrongs.add(w);
+    }
+    while (wrongs.size < 3) {
+        const w = a + randInt(-20, 20);
+        if (w > 0 && w !== a && !wrongs.has(w)) wrongs.add(w);
+    }
+
+    const answers = shuffle([a, ...wrongs]);
+    const positions = shuffle([1, 2, 3, 4, 5, 6, 7]).slice(0, 4);
+    positions.sort((x, y) => x - y);
+
+    const tiles = positions.map((col, i) => ({
+        col, value: answers[i], correct: answers[i] === a
+    }));
+
+    return { question: q, answer: a, tiles, solved: false, flashCorrect: 0, flashWrong: 0, wrongCol: -1 };
+}
+
+// ─── LANE GENERATION ───
+function createLane(row) {
+    if (row <= 2) return { type: 'grass', row, safe: true, obstacles: [] };
+
+    sinceLastMath++;
+    const tier = clamp(Math.floor(row / 15) + 1, 1, 8);
+    const mathInterval = Math.max(6, 11 - tier);
+
+    if (sinceLastMath >= mathInterval && row > 4) {
+        sinceLastMath = 0;
+        lastLaneType = 'math';
+        roadStreak = 0; waterStreak = 0;
+        return { type: 'math', row, math: generateQuestion(row) };
+    }
+
+    const choices = [];
+    if (roadStreak < 3) choices.push('road', 'road', 'road');
+    if (waterStreak < 2 && lastLaneType !== 'water' || waterStreak === 0) choices.push('water', 'water');
+    choices.push('grass');
+
+    if (waterStreak >= 2) {
+        const idx = choices.indexOf('water');
+        if (idx !== -1) choices.splice(idx, choices.length); // remove water options
+        if (choices.length === 0) choices.push('grass');
+    }
+
+    const type = pick(choices);
+    if (type === 'road') { roadStreak++; waterStreak = 0; }
+    else if (type === 'water') { waterStreak++; roadStreak = 0; }
+    else { roadStreak = 0; waterStreak = 0; }
+    lastLaneType = type;
+
+    if (type === 'grass') return createGrassLane(row);
+    if (type === 'road') return createRoadLane(row, tier);
+    return createWaterLane(row, tier);
+}
+
+function createGrassLane(row) {
+    const obs = [];
+    for (let c = 0; c < COLS; c++) {
+        if (c === MID && row <= 5) continue;
+        if (Math.random() < 0.22) {
+            obs.push({ col: c, kind: Math.random() < 0.55 ? 'tree' : 'rock' });
+        }
+    }
+    return { type: 'grass', row, safe: false, obstacles: obs };
+}
+
+function createRoadLane(row, tier) {
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const speed = (30 + randInt(0, 20) + tier * 8) * dir;
+    const carCount = randInt(2, 2 + Math.min(tier, 3));
+    const cars = [];
+    const spacing = (COLS * cellSize) / carCount;
+    for (let i = 0; i < carCount; i++) {
+        cars.push({
+            x: i * spacing + randInt(0, Math.floor(spacing * 0.4)),
+            len: randInt(1, 2),
+            color: pick(COLORS.cars),
+        });
+    }
+    return { type: 'road', row, dir, speed, cars };
+}
+
+function createWaterLane(row, tier) {
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const speed = (18 + randInt(0, 12) + tier * 3) * dir;
+    const logCount = randInt(2, 3);
+    const logs = [];
+    const spacing = (COLS * cellSize) / logCount;
+    for (let i = 0; i < logCount; i++) {
+        logs.push({
+            x: i * spacing + randInt(0, Math.floor(spacing * 0.3)),
+            len: randInt(2, 4),
+        });
+    }
+    return { type: 'water', row, dir, speed, logs, waveOffset: Math.random() * Math.PI * 2 };
+}
+
+// ─── INIT GAME ───
+function initGame() {
+    player = { col: MID, row: 0, prevCol: MID, prevRow: 0, animT: 1, alive: true };
+    lanes = new Map();
+    score = 0; bestRow = 0; lives = 5;
+    cameraY = 0; cameraTargetY = 0;
+    idleTimer = 0; deathTimer = 0;
+    lastLaneType = 'grass'; roadStreak = 0; waterStreak = 0; sinceLastMath = 0;
+    inputQueue = [];
+    for (let r = -3; r <= visibleRows + 8; r++) {
+        lanes.set(r, createLane(r));
+    }
+}
+
+// ─── INPUT ───
+function handleTouchStart(e) {
+    e.preventDefault();
+    const t = e.touches[0];
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+    touchTime = performance.now();
+}
+
+function handleTouchEnd(e) {
+    e.preventDefault();
+    if (touchStartX == null) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    const dt = performance.now() - touchTime;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    if (state === 'title') { state = 'playing'; initGame(); touchStartX = null; return; }
+    if (state === 'gameover') {
+        if (deathTimer > 0.5) { state = 'playing'; initGame(); }
+        touchStartX = null; return;
+    }
+    if (state !== 'playing') { touchStartX = null; return; }
+
+    if (dist < 20 && dt < 300) {
+        inputQueue.push({ dc: 0, dr: 1 });
+    } else if (dist >= 25 && dt < 500) {
+        if (Math.abs(dx) > Math.abs(dy)) {
+            inputQueue.push({ dc: dx > 0 ? 1 : -1, dr: 0 });
+        } else {
+            inputQueue.push({ dc: 0, dr: dy < 0 ? 1 : -1 });
+        }
+    }
+    touchStartX = null;
+}
+
+function handleKey(e) {
+    if (state === 'title') { state = 'playing'; initGame(); return; }
+    if (state === 'gameover') { if (deathTimer > 0.5) { state = 'playing'; initGame(); } return; }
+    if (state !== 'playing') return;
+    const map = { ArrowUp: [0,1], ArrowDown: [0,-1], ArrowLeft: [-1,0], ArrowRight: [1,0] };
+    const m = map[e.key];
+    if (m) { inputQueue.push({ dc: m[0], dr: m[1] }); e.preventDefault(); }
+}
+
+canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
+canvas.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+document.addEventListener('keydown', handleKey);
+
+// ─── CELL CHECK ───
+function isCellBlocked(col, row) {
+    if (col < 0 || col >= COLS) return true;
+    const lane = lanes.get(row);
+    if (!lane) return true;
+    if (lane.type === 'grass') return lane.obstacles.some(o => o.col === col);
+    if (lane.type === 'math' && !lane.math.solved) return !lane.math.tiles.some(t => t.col === col);
+    return false;
+}
+
+// ─── MOVEMENT ───
+function tryMove(dc, dr) {
+    if (player.animT < 1) return false;
+    const nc = player.col + dc;
+    const nr = player.row + dr;
+    if (isCellBlocked(nc, nr)) return false;
+
+    player.prevCol = player.col;
+    player.prevRow = player.row;
+    player.col = nc;
+    player.row = nr;
+    player.animT = 0;
+    idleTimer = 0;
+
+    if (nr > bestRow) { score += nr - bestRow; bestRow = nr; }
+
+    const lane = lanes.get(nr);
+    if (lane && lane.type === 'math' && !lane.math.solved) {
+        const tile = lane.math.tiles.find(t => t.col === nc);
+        if (tile) {
+            if (tile.correct) {
+                lane.math.solved = true;
+                lane.math.flashCorrect = 1;
+                score += 5;
+            } else {
+                lives--;
+                lane.math.flashWrong = 1;
+                lane.math.wrongCol = nc;
+                player.col = player.prevCol;
+                player.row = player.prevRow;
+                player.animT = 1;
+                if (lives <= 0) killPlayer();
+            }
+        }
+    }
+    return true;
+}
+
+function killPlayer() {
+    player.alive = false;
+    state = 'dying';
+    deathTimer = 0;
+}
+
+function respawnPlayer() {
+    for (let r = player.row; r >= Math.max(0, player.row - 5); r--) {
+        const lane = lanes.get(r);
+        if (lane && (lane.type === 'grass' || (lane.type === 'math' && lane.math.solved))) {
+            player.row = r; player.col = MID; player.animT = 1; idleTimer = 0; return;
+        }
+    }
+    player.row = Math.max(0, player.row - 2);
+    player.col = MID; player.animT = 1; idleTimer = 0;
+}
+
+function ensureLanes() {
+    const minR = player.row - 5;
+    const maxR = player.row + visibleRows + 8;
+    for (let r = minR; r <= maxR; r++) {
+        if (!lanes.has(r)) lanes.set(r, createLane(r));
+    }
+    for (const [r] of lanes) {
+        if (r < minR - 10) lanes.delete(r);
+    }
+}
+
+// ─── UPDATE ───
+let lastTime = 0;
+
+function update(dt) {
+    if (state === 'dying') {
+        deathTimer += dt;
+        if (deathTimer > 1) {
+            state = 'gameover'; deathTimer = 0;
+            if (score > highScore) highScore = score;
+        }
+        return;
+    }
+    if (state === 'gameover') { deathTimer += dt; return; }
+    if (state !== 'playing') return;
+
+    while (inputQueue.length > 0 && player.animT >= 1) {
+        const inp = inputQueue.shift();
+        tryMove(inp.dc, inp.dr);
+    }
+    if (player.animT >= 1) inputQueue = [];
+
+    if (player.animT < 1) player.animT = Math.min(1, player.animT + dt * 8);
+
+    cameraTargetY = player.row * cellSize - H * 0.6;
+    cameraY = lerp(cameraY, cameraTargetY, 1 - Math.pow(0.001, dt));
+
+    // Update lane objects
+    for (const [, lane] of lanes) {
+        if (lane.type === 'road') {
+            const wrap = COLS * cellSize + cellSize * 4;
+            for (const car of lane.cars) {
+                car.x += lane.speed * dt;
+                if (lane.speed > 0 && car.x > COLS * cellSize + cellSize) car.x -= wrap;
+                if (lane.speed < 0 && car.x < -cellSize * 3) car.x += wrap;
+            }
+        }
+        if (lane.type === 'water') {
+            lane.waveOffset += dt * 2;
+            const wrap = COLS * cellSize + cellSize * 5;
+            for (const log of lane.logs) {
+                log.x += lane.speed * dt;
+                if (lane.speed > 0 && log.x > COLS * cellSize + cellSize) log.x -= wrap;
+                if (lane.speed < 0 && log.x < -cellSize * 5) log.x += wrap;
+            }
+        }
+        if (lane.type === 'math') {
+            if (lane.math.flashCorrect > 0) lane.math.flashCorrect = Math.max(0, lane.math.flashCorrect - dt * 2);
+            if (lane.math.flashWrong > 0) lane.math.flashWrong = Math.max(0, lane.math.flashWrong - dt * 3);
+        }
+    }
+
+    // Water collision
+    const pLane = lanes.get(player.row);
+    if (pLane && pLane.type === 'water' && player.animT >= 1) {
+        const px = player.col * cellSize;
+        let onLog = false;
+        for (const log of pLane.logs) {
+            if (px + cellSize * 0.3 > log.x && px + cellSize * 0.7 < log.x + log.len * cellSize) {
+                onLog = true;
+                const newPx = px + pLane.speed * dt;
+                const nc = Math.round(newPx / cellSize);
+                if (nc >= 0 && nc < COLS) { player.col = nc; }
+                else { lives--; if (lives <= 0) { killPlayer(); return; } respawnPlayer(); }
+                break;
+            }
+        }
+        if (!onLog) { lives--; if (lives <= 0) { killPlayer(); return; } respawnPlayer(); }
+    }
+
+    // Car collision
+    if (pLane && pLane.type === 'road' && player.animT >= 0.5) {
+        const px = player.col * cellSize;
+        for (const car of pLane.cars) {
+            if (px + cellSize * 0.2 < car.x + car.len * cellSize && px + cellSize * 0.8 > car.x) {
+                lives--;
+                if (lives <= 0) { killPlayer(); return; }
+                respawnPlayer(); break;
+            }
+        }
+    }
+
+    ensureLanes();
+}
+
+// ─── RENDERING HELPERS ───
+function drawRR(x, y, w, h, r) {
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+}
+
+function worldY(row) { return H - (row * cellSize - cameraY) - cellSize; }
+
+// ─── RENDER LANE ───
+function renderLane(lane) {
+    const sy = worldY(lane.row);
+    const cs = cellSize;
+    if (sy > H + cs || sy < -cs * 2) return;
+
+    switch (lane.type) {
+        case 'grass': {
+            ctx.fillStyle = COLORS.grass[(lane.row % 4 + 4) % 4];
+            ctx.fillRect(0, sy, W, cs);
+            for (const obs of lane.obstacles) {
+                const ox = obs.col * cs;
+                if (obs.kind === 'tree') {
+                    ctx.fillStyle = COLORS.shadow;
+                    ctx.beginPath(); ctx.ellipse(ox + cs * 0.55, sy + cs * 0.85, cs * 0.3, cs * 0.12, 0, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = COLORS.treeTrunk;
+                    drawRR(ox + cs * 0.38, sy + cs * 0.45, cs * 0.24, cs * 0.45, 2);
+                    ctx.fillStyle = COLORS.tree;
+                    ctx.beginPath(); ctx.arc(ox + cs * 0.5, sy + cs * 0.35, cs * 0.35, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = '#15803d';
+                    ctx.beginPath(); ctx.arc(ox + cs * 0.42, sy + cs * 0.28, cs * 0.22, 0, Math.PI * 2); ctx.fill();
+                } else {
+                    ctx.fillStyle = COLORS.shadow;
+                    ctx.beginPath(); ctx.ellipse(ox + cs * 0.55, sy + cs * 0.8, cs * 0.28, cs * 0.1, 0, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = COLORS.rock;
+                    drawRR(ox + cs * 0.2, sy + cs * 0.35, cs * 0.6, cs * 0.45, cs * 0.15);
+                    ctx.fillStyle = '#a8a29e';
+                    drawRR(ox + cs * 0.25, sy + cs * 0.38, cs * 0.35, cs * 0.25, cs * 0.1);
+                }
+            }
+            break;
+        }
+        case 'road': {
+            ctx.fillStyle = COLORS.road;
+            ctx.fillRect(0, sy, W, cs);
+            ctx.fillStyle = COLORS.roadLine;
+            for (let x = 0; x < W; x += cs * 0.9) ctx.fillRect(x, sy + cs * 0.47, cs * 0.5, cs * 0.06);
+            for (const car of lane.cars) {
+                const cw = car.len * cs;
+                const ch = cs * 0.65;
+                const cy = sy + (cs - ch) / 2;
+                ctx.fillStyle = COLORS.shadow;
+                drawRR(car.x + 3, cy + 4, cw, ch, cs * 0.12);
+                ctx.fillStyle = car.color;
+                drawRR(car.x, cy, cw, ch, cs * 0.12);
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                const wd = lane.dir > 0 ? car.x + cw * 0.6 : car.x + cw * 0.1;
+                drawRR(wd, cy + ch * 0.15, cw * 0.25, ch * 0.45, cs * 0.06);
+                ctx.fillStyle = '#1e1b4b';
+                ctx.beginPath();
+                ctx.arc(car.x + cw * 0.22, cy + ch, cs * 0.07, 0, Math.PI * 2);
+                ctx.arc(car.x + cw * 0.78, cy + ch, cs * 0.07, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            break;
+        }
+        case 'water': {
+            ctx.fillStyle = COLORS.water[lane.row % 3];
+            ctx.fillRect(0, sy, W, cs);
+            ctx.fillStyle = 'rgba(255,255,255,0.07)';
+            for (let x = 0; x < W; x += cs * 0.5) {
+                const wy = Math.sin(lane.waveOffset + x * 0.02) * cs * 0.08;
+                ctx.fillRect(x, sy + cs * 0.3 + wy, cs * 0.3, cs * 0.05);
+            }
+            for (const log of lane.logs) {
+                const lw = log.len * cs, lh = cs * 0.7, ly = sy + (cs - lh) / 2;
+                ctx.fillStyle = COLORS.log;
+                drawRR(log.x, ly, lw, lh, cs * 0.1);
+                ctx.fillStyle = COLORS.logLight;
+                drawRR(log.x + cs * 0.1, ly + lh * 0.15, lw - cs * 0.2, lh * 0.3, cs * 0.06);
+                ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1.5;
+                for (let i = 1; i < log.len; i++) {
+                    ctx.beginPath(); ctx.moveTo(log.x + i * cs, ly + 2); ctx.lineTo(log.x + i * cs, ly + lh - 2); ctx.stroke();
+                }
+            }
+            break;
+        }
+        case 'math': {
+            const m = lane.math;
+            const base = m.flashCorrect > 0 ? `rgba(34,197,94,${0.3 + m.flashCorrect * 0.5})` : COLORS.mathLane;
+            ctx.fillStyle = base;
+            ctx.fillRect(0, sy, W, cs);
+            ctx.fillStyle = COLORS.gold; ctx.fillRect(0, sy, W, 3); ctx.fillRect(0, sy + cs - 3, W, 3);
+            ctx.fillStyle = 'rgba(251,191,36,0.2)';
+            for (let x = 0; x < W; x += cs) { if ((Math.floor(x / cs) + lane.row) % 2 === 0) ctx.fillRect(x, sy, cs, cs); }
+
+            for (let c = 0; c < COLS; c++) {
+                const isTile = m.tiles.some(t => t.col === c);
+                if (!isTile && !m.solved) {
+                    ctx.fillStyle = 'rgba(120,113,108,0.35)';
+                    drawRR(c * cs + 4, sy + 4, cs - 8, cs - 8, 4);
+                    ctx.strokeStyle = 'rgba(120,113,108,0.5)'; ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(c * cs + cs * 0.3, sy + cs * 0.3); ctx.lineTo(c * cs + cs * 0.7, sy + cs * 0.7);
+                    ctx.moveTo(c * cs + cs * 0.7, sy + cs * 0.3); ctx.lineTo(c * cs + cs * 0.3, sy + cs * 0.7);
+                    ctx.stroke();
+                }
+            }
+
+            for (const tile of m.tiles) {
+                const tx = tile.col * cs;
+                let tc = COLORS.mathTile;
+                if (m.solved && tile.correct) tc = COLORS.mathCorrect;
+                else if (m.flashWrong > 0 && m.wrongCol === tile.col) tc = COLORS.mathWrong;
+
+                ctx.fillStyle = COLORS.shadow; drawRR(tx + 5, sy + 5, cs - 6, cs - 6, cs * 0.15);
+                ctx.fillStyle = tc; drawRR(tx + 3, sy + 3, cs - 6, cs - 6, cs * 0.15);
+                ctx.fillStyle = 'rgba(255,255,255,0.2)'; drawRR(tx + 5, sy + 5, cs - 10, cs * 0.32, cs * 0.12);
+                ctx.fillStyle = COLORS.mathTileText;
+                ctx.font = `bold ${cs * 0.4}px "Segoe UI", system-ui, sans-serif`;
+                ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText('' + tile.value, tx + cs / 2, sy + cs / 2 + 1);
+            }
+            break;
+        }
+    }
+}
+
+// ─── RENDER PLAYER ───
+function renderPlayer() {
+    if (!player.alive && state === 'gameover') return;
+    const cs = cellSize;
+    let px, py;
+    if (player.animT < 1) {
+        const t = player.animT;
+        const e = t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+        px = lerp(player.prevCol, player.col, e) * cs;
+        py = lerp(player.prevRow, player.row, e) * cs;
+    } else {
+        px = player.col * cs; py = player.row * cs;
+    }
+    const sx = px, sy = H - (py - cameraY) - cs;
+    const hop = player.animT < 1 ? Math.sin(player.animT * Math.PI) * cs * 0.3 : 0;
+    let alpha = 1, rot = 0;
+    if (state === 'dying') { alpha = Math.max(0, 1 - deathTimer * 1.5); rot = deathTimer * 3; }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(sx + cs / 2, sy + cs / 2 - hop);
+    ctx.rotate(rot);
+
+    // Shadow
+    ctx.save(); ctx.rotate(-rot);
+    ctx.translate(-sx - cs / 2, -sy - cs / 2 + hop);
+    ctx.fillStyle = COLORS.shadow;
+    const ss = 1 - hop / (cs * 0.5);
+    ctx.beginPath(); ctx.ellipse(sx + cs * 0.5, sy + cs * 0.85, cs * 0.3 * ss, cs * 0.1 * ss, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    const bw = cs * 0.7, bh = cs * 0.75;
+    ctx.fillStyle = COLORS.player; drawRR(-bw / 2, -bh / 2, bw, bh, cs * 0.15);
+    ctx.fillStyle = COLORS.playerLight; drawRR(-bw * 0.3, -bh * 0.05, bw * 0.6, bh * 0.45, cs * 0.1);
+    const ey = -bh * 0.18;
+    ctx.fillStyle = '#fff';
+    drawRR(-bw * 0.25, ey - cs * 0.07, cs * 0.14, cs * 0.16, cs * 0.04);
+    drawRR(bw * 0.08, ey - cs * 0.07, cs * 0.14, cs * 0.16, cs * 0.04);
+    ctx.fillStyle = COLORS.playerEye;
+    ctx.beginPath();
+    ctx.arc(-bw * 0.15, ey + cs * 0.01, cs * 0.04, 0, Math.PI * 2);
+    ctx.arc(bw * 0.18, ey + cs * 0.01, cs * 0.04, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+// ─── MATH UI BANNER ───
+function renderMathUI() {
+    const look = [player.row + 1, player.row + 2, player.row];
+    let ml = null;
+    for (const r of look) {
+        const l = lanes.get(r);
+        if (l && l.type === 'math' && !l.math.solved) { ml = l; break; }
+    }
+    if (!ml) return;
+    const q = ml.math.question;
+    const fs = Math.min(cellSize * 0.55, 28);
+    const pad = cellSize * 0.35;
+    ctx.font = `bold ${fs}px "Segoe UI", system-ui, sans-serif`;
+    const tw = ctx.measureText(q).width;
+    const bw = tw + pad * 3, bh = fs + pad * 1.4;
+    const bx = (W - bw) / 2, by = cellSize * 0.5;
+
+    ctx.fillStyle = 'rgba(30,27,75,0.92)'; drawRR(bx, by, bw, bh, 12);
+    ctx.strokeStyle = COLORS.gold; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.stroke();
+
+    ctx.fillStyle = COLORS.gold;
+    ctx.font = `bold ${fs * 0.65}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('\u2728', bx + pad * 0.6, by + bh / 2);
+    ctx.fillText('\u2728', bx + bw - pad * 0.6, by + bh / 2);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${fs}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText(q + ' = ?', W / 2, by + bh / 2);
+}
+
+// ─── HUD ───
+function drawHeart(cx, cy, r) {
+    ctx.fillStyle = COLORS.heart;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + r * 0.6);
+    ctx.bezierCurveTo(cx - r * 1.5, cy - r * 0.5, cx - r * 0.5, cy - r * 1.5, cx, cy - r * 0.5);
+    ctx.bezierCurveTo(cx + r * 0.5, cy - r * 1.5, cx + r * 1.5, cy - r * 0.5, cx, cy + r * 0.6);
+    ctx.fill();
+}
+
+function renderHUD() {
+    const pad = cellSize * 0.25;
+    const fs = Math.min(cellSize * 0.45, 22);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    drawRR(pad, pad, cellSize * 2.4, cellSize * 0.7, 8);
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${fs}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`Score: ${score}`, pad * 1.6, pad + cellSize * 0.35);
+
+    const hs = cellSize * 0.35;
+    const hw = Math.max(lives, 1) * (hs + pad * 0.4) + pad * 1.2;
+    const hx = W - pad - hw;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    drawRR(hx, pad, hw, cellSize * 0.7, 8);
+    for (let i = 0; i < lives; i++) {
+        drawHeart(hx + pad * 0.8 + i * (hs + pad * 0.4) + hs / 2, pad + cellSize * 0.35, hs * 0.45);
+    }
+
+}
+
+// ─── TITLE SCREEN ───
+function renderTitle() {
+    ctx.fillStyle = '#1a1a2e'; ctx.fillRect(0, 0, W, H);
+    for (let y = 0; y < H; y += cellSize) {
+        const i = Math.floor(y / cellSize);
+        if (i % 3 === 0) { ctx.fillStyle = COLORS.grass[i % 4]; ctx.fillRect(0, y, W, cellSize); }
+        else if (i % 3 === 1) {
+            ctx.fillStyle = COLORS.road; ctx.fillRect(0, y, W, cellSize);
+            const cx = ((performance.now() * 0.05 + i * 137) % (W + cellSize * 3)) - cellSize;
+            ctx.fillStyle = COLORS.cars[i % COLORS.cars.length];
+            drawRR(cx, y + cellSize * 0.18, cellSize * 1.5, cellSize * 0.65, 8);
+        } else { ctx.fillStyle = COLORS.water[0]; ctx.fillRect(0, y, W, cellSize); }
+    }
+    ctx.fillStyle = 'rgba(26,26,46,0.78)'; ctx.fillRect(0, 0, W, H);
+
+    const ts = Math.min(W * 0.12, 60);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.font = `900 ${ts}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText('CROSSY', W / 2 + 3, H * 0.3 + 3);
+    ctx.fillText('CROSSY', W / 2 + 3, H * 0.3 + ts * 1.1 + 3);
+    ctx.fillStyle = COLORS.gold; ctx.fillText('CROSSY', W / 2, H * 0.3);
+    ctx.fillStyle = '#fff'; ctx.fillText('CROSSY', W / 2, H * 0.3 + ts * 1.1);
+
+    // Character
+    const cx = W / 2, cy = H * 0.57, cs = cellSize * 1.3;
+    const bob = Math.sin(performance.now() * 0.003) * 8;
+    ctx.save(); ctx.translate(cx, cy + bob);
+    const bw = cs * 0.7, bh = cs * 0.75;
+    ctx.fillStyle = COLORS.player; drawRR(-bw / 2, -bh / 2, bw, bh, cs * 0.15);
+    ctx.fillStyle = COLORS.playerLight; drawRR(-bw * 0.3, -bh * 0.05, bw * 0.6, bh * 0.45, cs * 0.1);
+    ctx.fillStyle = '#fff';
+    drawRR(-bw * 0.25, -bh * 0.25, cs * 0.14, cs * 0.16, 4);
+    drawRR(bw * 0.08, -bh * 0.25, cs * 0.14, cs * 0.16, 4);
+    ctx.fillStyle = COLORS.playerEye;
+    ctx.beginPath();
+    ctx.arc(-bw * 0.15, -bh * 0.17, cs * 0.04, 0, Math.PI * 2);
+    ctx.arc(bw * 0.18, -bh * 0.17, cs * 0.04, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const a = 0.5 + Math.sin(performance.now() * 0.004) * 0.5;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${Math.min(W * 0.05, 24)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText('TAP TO START', W / 2, H * 0.74);
+    ctx.globalAlpha = 1;
+
+    if (highScore > 0) {
+        ctx.fillStyle = COLORS.gold;
+        ctx.font = `bold ${Math.min(W * 0.04, 20)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText(`Best: ${highScore}`, W / 2, H * 0.82);
+    }
+
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.font = `${Math.min(W * 0.032, 15)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText('Tap = hop forward \u2022 Swipe = move sideways', W / 2, H * 0.9);
+}
+
+// ─── GAME OVER ───
+function renderGameOver() {
+    ctx.fillStyle = 'rgba(26,26,46,0.85)'; ctx.fillRect(0, 0, W, H);
+    const ts = Math.min(W * 0.1, 48);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = COLORS.heart;
+    ctx.font = `900 ${ts}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText('GAME OVER', W / 2, H * 0.33);
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${ts * 0.65}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText(`Score: ${score}`, W / 2, H * 0.45);
+
+    if (score >= highScore && score > 0) {
+        ctx.fillStyle = COLORS.gold;
+        ctx.font = `bold ${ts * 0.5}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText('\u2605 NEW BEST! \u2605', W / 2, H * 0.53);
+    } else if (highScore > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.font = `${ts * 0.45}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText(`Best: ${highScore}`, W / 2, H * 0.53);
+    }
+
+    if (deathTimer > 0.5) {
+        const a = 0.5 + Math.sin(performance.now() * 0.004) * 0.5;
+        ctx.globalAlpha = a;
+        ctx.fillStyle = '#fff';
+        ctx.font = `bold ${Math.min(W * 0.05, 24)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText('TAP TO RETRY', W / 2, H * 0.67);
+        ctx.globalAlpha = 1;
+    }
+}
+
+// ─── MAIN RENDER ───
+function render() {
+    ctx.clearRect(0, 0, W, H);
+    if (state === 'title') { renderTitle(); return; }
+
+    const minR = Math.floor(cameraY / cellSize) - 2;
+    const maxR = minR + visibleRows + 4;
+    for (let r = minR; r <= maxR; r++) {
+        const lane = lanes.get(r);
+        if (lane) renderLane(lane);
+    }
+    renderPlayer();
+    renderMathUI();
+    renderHUD();
+
+    if (state === 'dying') {
+        ctx.fillStyle = `rgba(239,68,68,${Math.min(deathTimer * 2, 0.4)})`;
+        ctx.fillRect(0, 0, W, H);
+    }
+    if (state === 'gameover') renderGameOver();
+}
+
+// ─── LOOP ───
+function gameLoop(ts) {
+    const dt = Math.min((ts - lastTime) / 1000, 0.05);
+    lastTime = ts;
+    update(dt);
+    render();
+    requestAnimationFrame(gameLoop);
+}
+
+lastTime = performance.now();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
